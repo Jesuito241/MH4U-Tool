@@ -20,7 +20,7 @@ jobs:
       - name: Check and extract project ZIP
         shell: bash
         run: |
-          ZIP_FILE="MHXX-GU-Tool.zip"
+          ZIP_FILE="MH4U-Database-Material3-Android10.zip"
           if [ ! -f "$ZIP_FILE" ]; then
             echo "No se encontro $ZIP_FILE en la raiz del repositorio."
             echo "Sube el ZIP con ese nombre exacto."
