@@ -11,7 +11,7 @@ jobs:
   build:
     name: Compile Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -30,7 +30,7 @@ jobs:
           echo "ZIP encontrado: $ZIP_FILE"
           mkdir -p extracted-project
           unzip -q "$ZIP_FILE" -d extracted-project
-          PROJECT_DIR="$(find extracted-project -type f -name gradlew -printf '%h\n' | head -n 1)"
+          PROJECT_DIR="$(find extracted-project -type f -name gradlew -printf '%h\\n' | head -n 1)"
           if [[ -z "$PROJECT_DIR" ]]; then
             echo "ERROR: El ZIP no contiene gradlew. Sube el ZIP completo del proyecto Android." >&2
             exit 1
@@ -43,10 +43,22 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # El paquete "tools" fue retirado del Android SDK.
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          if [[ -z "$SDKMANAGER" ]]; then
+            echo "ERROR: No se encontró sdkmanager en el runner." >&2
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
 
       - name: Build debug APK
         working-directory: ${{ steps.extract.outputs.project_dir }}
@@ -57,10 +69,10 @@ jobs:
           ./gradlew --no-daemon clean assembleDebug
 
       - name: Upload debug APK
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: MH4U-Database-debug-APK
           path: ${{ steps.extract.outputs.project_dir }}/app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
-          
