@@ -1,109 +1,54 @@
-name: Compilar APK y probar en emulador
+name: Build MH4U Database
 
 on:
   push:
-    branches: [ main, master ]
+    paths:
+      - 'MH4UDatabase-modernized.zip'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Descargar repositorio
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Descomprimir el ZIP
-        run: |
-          unzip -q MH4U-Database-v4.zip -d proyecto
-          ls proyecto/MH4U-Database
-
-      - name: Instalar JDK 17
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: '17'
 
-      - name: Instalar plataforma y build-tools (el SDK ya viene en ubuntu-latest)
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Extract project ZIP
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          set -euo pipefail
+          test -f MH4UDatabase-modernized.zip
+          mkdir -p extracted-project
+          unzip -q MH4UDatabase-modernized.zip -d extracted-project
+          test -f extracted-project/settings.gradle
+          test -f extracted-project/app/build.gradle
 
-      - name: Instalar Gradle 8.11.1
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: 8.11.1
-          validate-wrappers: false
+      - name: Install Android platform and build tools
+        run: sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Compilar APK debug
-        working-directory: proyecto/MH4U-Database
-        run: gradle assembleDebug --stacktrace
+      - name: Build debug APK
+        run: |
+          set -euo pipefail
+          chmod +x extracted-project/gradlew
+          cd extracted-project
+          ./gradlew --no-daemon :app:assembleDebug
 
-      - name: Subir APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: MH4U-debug-apk
-          path: proyecto/MH4U-Database/app/build/outputs/apk/debug/*.apk
-
-      # ---------- Prueba en emulador (Android 14: colores dinámicos de Material You) ----------
-      - name: Habilitar KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-
-      - name: Crear script de prueba
-        run: |
-          cat > smoke.sh << 'SH'
-          #!/usr/bin/env bash
-          mkdir -p diagnostico
-          APK=$(ls proyecto/MH4U-Database/app/build/outputs/apk/debug/*.apk | head -1)
-          PKG=com.daviancorp.android.mh4udatabase.debug
-          adb install -r "$APK" > diagnostico/install.txt 2>&1
-          adb logcat -c
-          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 > diagnostico/launch.txt 2>&1
-          sleep 25
-          adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null 2>&1
-          adb shell pidof $PKG > diagnostico/proceso_vivo.txt 2>&1
-          adb exec-out screencap -p > diagnostico/1_inicio_claro.png
-          # menú lateral
-          adb shell input swipe 5 1200 700 1200 300
-          sleep 2
-          adb exec-out screencap -p > diagnostico/2_menu_lateral.png
-          adb shell input keyevent KEYCODE_BACK
-          sleep 1
-          # primer monstruo de la lista
-          adb shell input tap 540 520
-          sleep 4
-          adb exec-out screencap -p > diagnostico/3_detalle.png
-          adb shell input keyevent KEYCODE_BACK
-          # modo oscuro
-          adb shell cmd uimode night yes
-          sleep 4
-          adb exec-out screencap -p > diagnostico/4_oscuro.png
-          adb logcat -d > diagnostico/logcat_completo.txt
-          adb logcat -d -b crash > diagnostico/crash.txt
-          adb logcat -d -s AndroidRuntime:E > diagnostico/errores_runtime.txt
-          grep -E "FATAL EXCEPTION|Caused by|Exception:" diagnostico/errores_runtime.txt | cut -c1-300 > diagnostico/resumen_crash.txt
-          exit 0
-          SH
-          chmod +x smoke.sh
-
-      - name: Abrir la app en el emulador
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          arch: x86_64
-          target: google_apis
-          profile: pixel_6
-          disable-animations: true
-          ram-size: 3072M
-          cores: 2
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash ./smoke.sh
-
-      - name: Subir diagnóstico (capturas y log de errores)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: diagnostico-emulador
-          path: diagnostico/
+          name: MH4U-Database-debug
+          path: extracted-project/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          
