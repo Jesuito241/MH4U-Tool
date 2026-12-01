@@ -14,7 +14,7 @@ jobs:
 
       - name: Descomprimir el ZIP
         run: |
-          unzip -q MH4U-Database-v2.zip -d proyecto
+          unzip -q MH4U-Database-v3.zip -d proyecto
           ls proyecto/MH4U-Database
 
       - name: Instalar JDK 17
@@ -82,6 +82,7 @@ jobs:
           adb logcat -d > diagnostico/logcat_completo.txt
           adb logcat -d -b crash > diagnostico/crash.txt
           adb logcat -d -s AndroidRuntime:E > diagnostico/errores_runtime.txt
+          grep -E "FATAL EXCEPTION|Caused by|Exception:" diagnostico/errores_runtime.txt | cut -c1-300 > diagnostico/resumen_crash.txt
           exit 0
           SH
           chmod +x smoke.sh
