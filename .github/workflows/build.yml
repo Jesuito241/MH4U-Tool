@@ -14,7 +14,7 @@ jobs:
 
       - name: Descomprimir el ZIP
         run: |
-          unzip -q MH4U-Database-v3.zip -d proyecto
+          unzip -q MH4U-Database-v4.zip -d proyecto
           ls proyecto/MH4U-Database
 
       - name: Instalar JDK 17
@@ -61,7 +61,8 @@ jobs:
           adb install -r "$APK" > diagnostico/install.txt 2>&1
           adb logcat -c
           adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 > diagnostico/launch.txt 2>&1
-          sleep 20
+          sleep 25
+          adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null 2>&1
           adb shell pidof $PKG > diagnostico/proceso_vivo.txt 2>&1
           adb exec-out screencap -p > diagnostico/1_inicio_claro.png
           # menú lateral
@@ -95,6 +96,8 @@ jobs:
           target: google_apis
           profile: pixel_6
           disable-animations: true
+          ram-size: 3072M
+          cores: 2
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: bash ./smoke.sh
 
