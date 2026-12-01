@@ -24,7 +24,7 @@ jobs:
           java-version: '17'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4    # <-- CORRECCIÓN 1: v3 → v4
 
       - name: Extract project ZIP
         run: |
@@ -36,7 +36,7 @@ jobs:
           test -f extracted-project/app/build.gradle
 
       - name: Install Android platform and build tools
-        run: sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+        run: yes | sdkmanager --install "platforms;android-35" "build-tools;35.0.0"   # <-- CORRECCIÓN 2
 
       - name: Build debug APK
         run: |
