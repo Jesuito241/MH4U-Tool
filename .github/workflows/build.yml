@@ -1,10 +1,8 @@
-name: Build MH4U Database
+name: Build APK
 
 on:
   push:
-    paths:
-      - 'MH4UDatabase-modernized.zip'
-      - '.github/workflows/build.yml'
+    branches: [ main, master ]
   workflow_dispatch:
 
 permissions:
@@ -13,42 +11,41 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up Java 17
-        uses: actions/setup-java@v4
+      # Si subiste el proyecto como .zip en la raiz del repo, lo descomprime.
+      # Si subiste el proyecto suelto, compila la raiz tal cual.
+      - name: Locate project
+        run: |
+          zipfile=$(ls -1 *.zip 2>/dev/null | head -n 1 || true)
+          if [ -n "$zipfile" ]; then
+            mkdir -p _src && unzip -q "$zipfile" -d _src
+            dir=$(dirname "$(find _src -name settings.gradle.kts | head -n 1)")
+          else
+            dir=.
+          fi
+          echo "Proyecto en: $dir"
+          echo "PROJECT_DIR=$dir" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: 17
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4    # <-- CORRECCIÓN 1: v3 → v4
-
-      - name: Extract project ZIP
-        run: |
-          set -euo pipefail
-          test -f MH4UDatabase-modernized.zip
-          mkdir -p extracted-project
-          unzip -q MH4UDatabase-modernized.zip -d extracted-project
-          test -f extracted-project/settings.gradle
-          test -f extracted-project/app/build.gradle
-
-      - name: Install Android platform and build tools
-        run: yes | sdkmanager --install "platforms;android-35" "build-tools;35.0.0"   # <-- CORRECCIÓN 2
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
 
       - name: Build debug APK
-        run: |
-          set -euo pipefail
-          chmod +x extracted-project/gradlew
-          cd extracted-project
-          ./gradlew --no-daemon :app:assembleDebug
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: MH4U-Database-debug
-          path: extracted-project/app/build/outputs/apk/debug/*.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          
+          retention-days: 30
