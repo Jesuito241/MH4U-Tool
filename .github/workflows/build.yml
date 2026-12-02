@@ -15,17 +15,32 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Si subiste el proyecto como .zip en la raiz del repo, lo descomprime.
-      # Si subiste el proyecto suelto, compila la raiz tal cual.
+      # Busca el proyecto Android (el que tiene settings.gradle.kts) donde sea:
+      # en la raiz, dentro de una carpeta, o dentro de un .zip subido a la raiz.
       - name: Locate project
         run: |
           zipfile=$(ls -1 *.zip 2>/dev/null | head -n 1 || true)
           if [ -n "$zipfile" ]; then
-            mkdir -p _src && unzip -q "$zipfile" -d _src
-            dir=$(dirname "$(find _src -name settings.gradle.kts | head -n 1)")
-          else
-            dir=.
+            mkdir -p _unzipped && unzip -q "$zipfile" -d _unzipped
           fi
+
+          echo "Proyectos Gradle encontrados (el mas cercano a la raiz va primero):"
+          find . -maxdepth 5 \( -name settings.gradle.kts -o -name settings.gradle \) -not -path "./.git/*" \
+            | awk '{ print length($0), $0 }' | sort -n | cut -d' ' -f2- | tee /tmp/candidates.txt
+
+          dir=""
+          while read -r f; do
+            d=$(dirname "$f")
+            if [ -d "$d/app/src/main/java/com/mh4u" ]; then dir="$d"; break; fi
+          done < /tmp/candidates.txt
+          if [ -z "$dir" ]; then dir=$(head -n 1 /tmp/candidates.txt | xargs -r dirname); fi
+
+          if [ -z "$dir" ]; then
+            echo "##[error]No hay ningun proyecto Gradle en el repo. Estos son los archivos que si hay:"
+            find . -maxdepth 3 -not -path "./.git/*" | head -n 80
+            exit 1
+          fi
+
           echo "Proyecto en: $dir"
           echo "PROJECT_DIR=$dir" >> "$GITHUB_ENV"
 
@@ -38,7 +53,7 @@ jobs:
         with:
           gradle-version: 8.9
           # No usamos el gradlew del repo (llamamos a gradle directamente),
-          # asi que se desactiva la validacion que fallaba con _src/gradle/wrapper.
+          # asi que se desactiva la validacion de wrappers.
           validate-wrappers: false
 
       - name: Build debug APK
