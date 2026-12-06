@@ -1,2 +1,2 @@
-# MH4U-Tool
-Alpha
+# MH4uDatabase
+
