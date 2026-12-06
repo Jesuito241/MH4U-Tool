@@ -8,85 +8,151 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      # Busca el proyecto Android en la raíz, en una subcarpeta
-      # o dentro de un ZIP subido a la raíz del repositorio.
+      # Busca primero un proyecto ya extraido; si no existe, busca dentro de ZIPs.
+      # Esto conserva el flujo anterior: raiz, subcarpeta o ZIP en la raiz.
       - name: Locate project
         shell: bash
         run: |
-          zipfile=$(find . -maxdepth 1 -type f -name '*.zip' | sort | head -n 1 || true)
-          if [ -n "$zipfile" ]; then
-            mkdir -p _unzipped
-            unzip -q "$zipfile" -d _unzipped
-          fi
-
-          echo "Proyectos Gradle encontrados:"
-          find . -maxdepth 6 \( -name settings.gradle.kts -o -name settings.gradle \) \
-            -not -path "./.git/*" \
-            | awk '{ print length($0), $0 }' \
-            | sort -n \
-            | cut -d' ' -f2- \
-            | tee /tmp/candidates.txt
-
+          set -euo pipefail
           dir=""
-          while IFS= read -r f; do
-            d=$(dirname "$f")
-            if [ -d "$d/app/src/main" ]; then
-              dir="$d"
-              break
-            fi
-          done < /tmp/candidates.txt
 
-          if [ -z "$dir" ]; then
-            dir=$(head -n 1 /tmp/candidates.txt | xargs -r dirname)
+          if [[ -f settings.gradle.kts || -f settings.gradle ]]; then
+            dir="."
+          else
+            while IFS= read -r f; do
+              candidate="$(dirname "$f")"
+              if [[ -f "$candidate/app/build.gradle.kts" || -f "$candidate/app/build.gradle" ]]; then
+                dir="$candidate"
+                break
+              fi
+            done < <(find . -maxdepth 6 \
+              \( -path './.git' -o -path './_project_zip' \) -prune -o \
+              \( -name settings.gradle.kts -o -name settings.gradle \) -type f -print | sort)
           fi
 
-          if [ -z "$dir" ] || [ ! -f "$dir/settings.gradle.kts" -a ! -f "$dir/settings.gradle" ]; then
-            echo "::error::No se encontró un proyecto Gradle Android."
-            find . -maxdepth 4 -not -path "./.git/*" | head -n 100
+          if [[ -z "$dir" ]]; then
+            mkdir -p _project_zip
+            while IFS= read -r zipfile; do
+              unzip_dir="_project_zip/$(basename "${zipfile%.zip}")"
+              mkdir -p "$unzip_dir"
+              if ! unzip -q "$zipfile" -d "$unzip_dir"; then
+                continue
+              fi
+              while IFS= read -r f; do
+                candidate="$(dirname "$f")"
+                if [[ -f "$candidate/app/build.gradle.kts" || -f "$candidate/app/build.gradle" ]]; then
+                  dir="$candidate"
+                  break 2
+                fi
+              done < <(find "$unzip_dir" -maxdepth 7 \
+                \( -name settings.gradle.kts -o -name settings.gradle \) -type f -print | sort)
+            done < <(find . -maxdepth 1 -type f -name '*.zip' \
+              ! -iname '*sqlite*' ! -iname '*firma*' ! -iname '*signing*' \
+              ! -path './_project_zip/*' | sort)
+          fi
+
+          if [[ -z "$dir" ]]; then
+            echo '::error::No se encontro un proyecto Gradle con app/build.gradle(.kts).'
+            find . -maxdepth 3 -type f | head -n 100
             exit 1
           fi
 
-          echo "Proyecto encontrado en: $dir"
+          echo "Proyecto Android encontrado en: $dir"
           echo "PROJECT_DIR=$dir" >> "$GITHUB_ENV"
 
-      - name: Set up Java 17
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: '17'
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.9
-          validate-wrappers: false
+          gradle-version: '9.7.1'
 
-      # assembleDebug firma automáticamente con el debug keystore
-      # administrado por Android/Gradle. No requiere secretos de GitHub.
-      - name: Build debug APK
-        working-directory: ${{ env.PROJECT_DIR }}
+      # Diagnostico (no falla): AGP descarga automaticamente la plataforma 37.1 si falta.
+      - name: Show installed Android platforms
+        shell: bash
         run: |
-          gradle assembleDebug \
-            --no-daemon \
-            --build-cache \
-            --parallel \
-            --max-workers=2 \
-            --stacktrace
+          ls "${ANDROID_HOME:-/usr/local/lib/android/sdk}/platforms" || true
 
-      - name: Upload debug APK
+      # Carga la misma clave privada en cada compilacion Release.
+      - name: Prepare permanent signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.MH4U_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.MH4U_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.MH4U_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.MH4U_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${KEYSTORE_BASE64:-}" || -z "${STORE_PASSWORD:-}" || -z "${KEY_ALIAS:-}" || -z "${KEY_PASSWORD:-}" ]]; then
+            echo '::error::Faltan secretos de firma. Configura MH4U_KEYSTORE_BASE64, MH4U_STORE_PASSWORD, MH4U_KEY_ALIAS y MH4U_KEY_PASSWORD. Consulta FIRMA_GITHUB.md.'
+            exit 1
+          fi
+          KEYSTORE_PATH="$RUNNER_TEMP/mh4u-release-key.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          keytool -list -keystore "$KEYSTORE_PATH" -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
+          {
+            echo "SIGNING_STORE_FILE=$KEYSTORE_PATH"
+            echo "SIGNING_STORE_PASSWORD=$STORE_PASSWORD"
+            echo "SIGNING_KEY_ALIAS=$KEY_ALIAS"
+            echo "SIGNING_KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Build signed Release APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Build Debug APK (testing only)
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Show APK signature fingerprint and versionCode
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          BT="$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -n 1)"
+          {
+            echo "### Firma y versión de las APK"
+            echo "Si el SHA-256 no coincide con el de la app instalada, Android no permite actualizar encima."
+            if [[ -x "$BT/apksigner" ]]; then
+              for apk in app/build/outputs/apk/release/*.apk app/build/outputs/apk/debug/*.apk; do
+                [[ -f "$apk" ]] || continue
+                echo ""
+                echo "**$(basename "$apk")**"
+                "$BT/apksigner" verify --print-certs "$apk" 2>&1 | grep -i "SHA-256 digest" || echo "sin firma verificable"
+                "$BT/aapt2" dump badging "$apk" 2>/dev/null | grep -o "package: name='[^']*' versionCode='[0-9]*'" || true
+              done
+            else
+              echo "apksigner no encontrado en este runner."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload signed Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MH4U-Database-release
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Debug APK (testing; same signing key as Release)
         uses: actions/upload-artifact@v4
         with:
           name: MH4U-Database-debug
           path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30
-          
